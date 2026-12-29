@@ -1,0 +1,75 @@
+name: Build Generic Depth Ex
+
+on:
+  push:
+    paths:
+      - 'GenericDepthEx/make_ex.py'
+      - '.github/workflows/build.yml'
+  workflow_dispatch: # Можно запускать вручную кнопкой в Actions
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout crosire/reshade upstream
+        uses: actions/checkout@v4
+        with:
+          repository: crosire/reshade
+          path: reshade-main
+          fetch-depth: 1
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run make_ex.py patcher
+        shell: pwsh
+        run: |
+          python GenericDepthEx/make_ex.py `
+            --src reshade-main/examples/09-depth/generic_depth_addon.cpp `
+            --dst GenericDepthEx/generic_depth_ex.cpp
+
+      - name: Setup MSVC x64 & build .addon64
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Compile generic_depth_ex.addon64
+        shell: cmd
+        run: |
+          mkdir build\x64
+          cl /nologo /LD /O2 /MT /std:c++17 /EHsc /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN ^
+            /I"reshade-main\include" ^
+            GenericDepthEx\generic_depth_ex.cpp ^
+            /Fe:"build\x64\generic_depth_ex.addon64" ^
+            /Fo:"build\x64\\" ^
+            /link user32.lib
+
+      - name: Setup MSVC x86 & build .addon32
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x86
+
+      - name: Compile generic_depth_ex.addon32
+        shell: cmd
+        run: |
+          mkdir build\x86
+          cl /nologo /LD /O2 /MT /std:c++17 /EHsc /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN ^
+            /I"reshade-main\include" ^
+            GenericDepthEx\generic_depth_ex.cpp ^
+            /Fe:"build\x86\generic_depth_ex.addon32" ^
+            /Fo:"build\x86\\" ^
+            /link user32.lib
+
+      - name: Upload built addons
+        uses: actions/upload-artifact@v4
+        with:
+          name: GenericDepthEx-addons
+          path: |
+            build/x64/generic_depth_ex.addon64
+            build/x86/generic_depth_ex.addon32
