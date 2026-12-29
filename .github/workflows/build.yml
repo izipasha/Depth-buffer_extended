@@ -5,7 +5,7 @@ on:
     paths:
       - 'GenericDepthEx/make_ex.py'
       - '.github/workflows/build.yml'
-  workflow_dispatch: # Можно запускать вручную кнопкой в Actions
+  workflow_dispatch:
 
 jobs:
   build:
@@ -21,6 +21,7 @@ jobs:
           repository: crosire/reshade
           path: reshade-main
           fetch-depth: 1
+          submodules: recursive
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -45,6 +46,7 @@ jobs:
           mkdir build\x64
           cl /nologo /LD /O2 /MT /std:c++17 /EHsc /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN ^
             /I"reshade-main\include" ^
+            /I"reshade-main\deps\imgui" ^
             GenericDepthEx\generic_depth_ex.cpp ^
             /Fe:"build\x64\generic_depth_ex.addon64" ^
             /Fo:"build\x64\\" ^
@@ -61,6 +63,7 @@ jobs:
           mkdir build\x86
           cl /nologo /LD /O2 /MT /std:c++17 /EHsc /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN ^
             /I"reshade-main\include" ^
+            /I"reshade-main\deps\imgui" ^
             GenericDepthEx\generic_depth_ex.cpp ^
             /Fe:"build\x86\generic_depth_ex.addon32" ^
             /Fo:"build\x86\\" ^
