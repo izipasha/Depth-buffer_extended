@@ -6,6 +6,10 @@ Usage (CI):
     --src reshade-main/examples/09-depth/generic_depth_addon.cpp \
     --dst GenericDepthEx/generic_depth_ex.cpp
 
+Also applies: depth buffer switch debounce (SwitchDelayFrames, default 30) and
+per-game auto profiles (see GAME_PROFILES below). Periodic auto refresh is off
+by default.
+
 Applies: lowest_vertices/lowest_drawcalls heuristics, empty-stats guard,
 inverted copy logic, FilterReversed config + UI, custom resolution RANGE filter
 (min/max width + height), NAME rename to Generic Depth Ex.
@@ -19,6 +23,39 @@ work regardless of platform.
 
 import argparse
 import sys
+
+# ---------------------------------------------------------------------------
+# АВТО-ПРОФИЛИ ИГР: одна игра = одна строка. После правки пересоберите аддон.
+#
+# (exe,  DepthCopyBeforeClears, DepthCopyAtClearIndex, FilterReversed, DrawStatsHeuristic)
+#
+#   DepthCopyBeforeClears: 0 = выкл, 1 = перед очисткой, 2 = ещё и перед fullscreen draw
+#   DepthCopyAtClearIndex: 0 = авто, 1, 2, ... = номер очистки, -1 = последняя
+#   FilterReversed:        0 = любой, 1 = только reversed, 2 = без reversed
+#   DrawStatsHeuristic:    0 = default, 1 = больше вершин, 2 = больше draw calls,
+#                          3 = меньше вершин, 4 = меньше draw calls
+# ---------------------------------------------------------------------------
+GAME_PROFILES = [
+    ("TheForest.exe", 1, 0, 1, 1),  # DX11; если запускаете в DX9, FilterReversed = 0
+    ("left4dead.exe", 1, 0, 0, 1),
+    ("left4dead2.exe", 1, 0, 0, 1),
+]
+
+
+def profile_table():
+    rows = []
+    seen = set()
+    for exe, copy, index, reversed_, heuristic in GAME_PROFILES:
+        if exe.lower() in seen:
+            raise SystemExit(f"FAIL: duplicate profile for {exe}")
+        seen.add(exe.lower())
+        if copy not in (0, 1, 2) or reversed_ not in (0, 1, 2) or heuristic not in range(5):
+            raise SystemExit(f"FAIL: bad value in profile for {exe}")
+        name = "".join(
+            c if 32 <= ord(c) < 127 and c not in '\\"' else f"\\u{ord(c):04x}" for c in exe
+        )
+        rows.append(f'\t{{ L"{name}", {copy}, {int(index)}, {reversed_}, {heuristic} }},\n')
+    return "".join(rows)
 
 REPLACEMENTS = [
     # 1. enum lowest heuristics
@@ -114,7 +151,7 @@ REPLACEMENTS = [
     # 17. auto-refresh interval (frames, 0 = off)
     (
         "static bool s_disable_intz = false;\n",
-        "static bool s_disable_intz = false;\n// Automatically restart depth detection every N frames, so a stuck selection after scene changes is re-picked (0 = off)\nstatic unsigned int s_auto_refresh_frames = 600;\n",
+        "static bool s_disable_intz = false;\n// Automatically restart depth detection every N frames, so a stuck selection after scene changes is re-picked (0 = off)\nstatic unsigned int s_auto_refresh_frames = 0;\n",
     ),
     # 18. auto-refresh config load
     (
@@ -137,6 +174,130 @@ REPLACEMENTS = [
         '\tif (s_aspect_ratio_heuristic == aspect_ratio_heuristic::match_custom_resolution_exactly)\n\t{\n\t\tif (ImGui::InputInt2("Filter by width and height", reinterpret_cast<int *>(s_custom_resolution_filtering)))\n\t\t{\n\t\t\treshade::set_config_value(nullptr, "DEPTH", "FilterResolutionWidth", s_custom_resolution_filtering[0]);\n\t\t\treshade::set_config_value(nullptr, "DEPTH", "FilterResolutionHeight", s_custom_resolution_filtering[1]);\n\t\t\tforce_reset = true;\n\t\t}\n\t}\n',
         '\tif (s_aspect_ratio_heuristic == aspect_ratio_heuristic::match_custom_resolution_exactly)\n\t{\n\t\tif (ImGui::InputInt2("Filter by width and height", reinterpret_cast<int *>(s_custom_resolution_filtering)))\n\t\t{\n\t\t\treshade::set_config_value(nullptr, "DEPTH", "FilterResolutionWidth", s_custom_resolution_filtering[0]);\n\t\t\treshade::set_config_value(nullptr, "DEPTH", "FilterResolutionHeight", s_custom_resolution_filtering[1]);\n\t\t\tforce_reset = true;\n\t\t}\n\t}\n\tif (s_aspect_ratio_heuristic == aspect_ratio_heuristic::match_custom_resolution_range)\n\t{\n\t\tif (ImGui::InputInt2("Filter by min width and height (0 = no limit)", reinterpret_cast<int *>(s_custom_resolution_range_min)))\n\t\t{\n\t\t\treshade::set_config_value(nullptr, "DEPTH", "FilterResolutionMinWidth", s_custom_resolution_range_min[0]);\n\t\t\treshade::set_config_value(nullptr, "DEPTH", "FilterResolutionMinHeight", s_custom_resolution_range_min[1]);\n\t\t\tforce_reset = true;\n\t\t}\n\t\tif (ImGui::InputInt2("Filter by max width and height (0 = no limit)", reinterpret_cast<int *>(s_custom_resolution_range_max)))\n\t\t{\n\t\t\treshade::set_config_value(nullptr, "DEPTH", "FilterResolutionMaxWidth", s_custom_resolution_range_max[0]);\n\t\t\treshade::set_config_value(nullptr, "DEPTH", "FilterResolutionMaxHeight", s_custom_resolution_range_max[1]);\n\t\t\tforce_reset = true;\n\t\t}\n\t}\n',
     ),
+    # 21. debounce setting
+    (
+        "static unsigned int s_auto_refresh_frames = 0;\n",
+        "static unsigned int s_auto_refresh_frames = 0;\n// Another depth buffer must win this many frames in a row before it is selected (0 = switch instantly)\nstatic unsigned int s_switch_delay_frames = 30;\n",
+    ),
+    # 22. per-runtime debounce state
+    (
+        "\tuint64_t last_auto_refresh_frame = 0;\n",
+        "\tuint64_t last_auto_refresh_frame = 0;\n\n\t// Debounce of depth buffer switches\n\tresource pending_depth_stencil = { 0 };\n\tuint32_t pending_frames = 0;\n\tuint32_t missing_frames = 0;\n\tuint64_t debounce_frame = 0;\n",
+    ),
+    # 23. debounce between candidate selection and view (re)creation
+    (
+        "\tconst resource_view prev_shader_resource = data.selected_shader_resource;\n\n\t// Periodic auto-refresh",
+        r'''	// Debounce: keep the current depth buffer until another one wins (or the current one stays unused) for N frames in a row
+	bool holding_unused = false;
+	if (s_switch_delay_frames != 0 && data.override_depth_stencil == 0 && data.selected_depth_stencil != 0 && selected_depth_stencil != data.selected_depth_stencil)
+	{
+		const auto current = current_depth_stencil_resources.find(data.selected_depth_stencil);
+		// Destroyed or no longer fitting (e.g. resolution change) buffers are dropped immediately
+		if (current != current_depth_stencil_resources.end() &&
+			(s_aspect_ratio_heuristic == aspect_ratio_heuristic::none || check_aspect_ratio(static_cast<float>(current->second.desc.texture.width), static_cast<float>(current->second.desc.texture.height), static_cast<float>(frame_width), static_cast<float>(frame_height))))
+		{
+			const auto &stats = current->second.last_frame_stats.total;
+			const bool usable = current->second.last_used_in_frame >= device_data->frame_index &&
+				stats.drawcalls != 0 && (stats.vertices > 3 || stats.drawcalls_indirect != 0);
+
+			if (data.debounce_frame != device_data->frame_index)
+			{
+				if (data.debounce_frame + 1 != device_data->frame_index) // Streak was interrupted
+					data.pending_frames = data.missing_frames = 0;
+
+				data.pending_frames = selected_depth_stencil == data.pending_depth_stencil ? data.pending_frames + 1 : 1;
+				data.pending_depth_stencil = selected_depth_stencil;
+				data.missing_frames = usable ? 0 : data.missing_frames + 1;
+				data.debounce_frame = device_data->frame_index;
+			}
+
+			const bool confirmed = selected_depth_stencil.handle != 0 && data.pending_frames >= s_switch_delay_frames;
+			if (!confirmed && data.missing_frames < s_switch_delay_frames)
+			{
+				selected_depth_stencil = data.selected_depth_stencil;
+				selected_depth_stencil_info = &current->second;
+				holding_unused = !usable;
+			}
+		}
+	}
+
+	const resource_view prev_shader_resource = data.selected_shader_resource;
+
+	// Periodic auto-refresh''',
+    ),
+    # 24. do not overwrite the last good backup with a buffer that was not used this frame
+    (
+        "if (!selected_depth_stencil_info->last_frame_stats.copied_during_frame &&",
+        "if (!holding_unused && !selected_depth_stencil_info->last_frame_stats.copied_during_frame &&",
+    ),
+    # 25. debounce config load
+    (
+        'reshade::get_config_value(nullptr, "DEPTH", "AutoRefreshFrames", s_auto_refresh_frames);\n',
+        'reshade::get_config_value(nullptr, "DEPTH", "AutoRefreshFrames", s_auto_refresh_frames);\n\treshade::get_config_value(nullptr, "DEPTH", "SwitchDelayFrames", s_switch_delay_frames);\n',
+    ),
+    # 26. debounce UI
+    (
+        'reshade::set_config_value(nullptr, "DEPTH", "AutoRefreshFrames", s_auto_refresh_frames);\n\t\tforce_reset = true;\n\t}\n',
+        'reshade::set_config_value(nullptr, "DEPTH", "AutoRefreshFrames", s_auto_refresh_frames);\n\t\tforce_reset = true;\n\t}\n\tif (int delay = static_cast<int>(s_switch_delay_frames);\n\t\tImGui::InputInt("Frames to confirm a buffer switch (0 = off)", &delay))\n\t{\n\t\ts_switch_delay_frames = static_cast<unsigned int>(std::max(delay, 0));\n\t\treshade::set_config_value(nullptr, "DEPTH", "SwitchDelayFrames", s_switch_delay_frames);\n\t}\n',
+    ),
+    # 27. per-game profiles: written to ReShade.ini once, before the config is read
+    (
+        "static void on_init_device(device *device)\n{",
+        r'''struct game_profile
+{
+	const wchar_t *exe;
+	unsigned int copy_before_clears;
+	int clear_index;
+	unsigned int reversed;
+	unsigned int heuristic;
+};
+
+static const game_profile s_game_profiles[] = {
+@GAME_PROFILES@	{ nullptr, 0, 0, 0, 0 }
+};
+
+// Writes the profile of the running game into ReShade.ini. Applied once, so later changes in the UI are kept;
+// it is applied again only when the values in the table change.
+static void apply_game_profile()
+{
+	wchar_t path[MAX_PATH] = L"";
+	const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+	if (length == 0 || length >= MAX_PATH)
+		return;
+	const wchar_t *exe = wcsrchr(path, L'\\');
+	exe = exe != nullptr ? exe + 1 : path;
+
+	for (const game_profile *profile = s_game_profiles; profile->exe != nullptr; ++profile)
+	{
+		if (_wcsicmp(exe, profile->exe) != 0)
+			continue;
+
+		char signature[64] = "";
+		std::snprintf(signature, sizeof(signature), "%u_%d_%u_%u", profile->copy_before_clears, profile->clear_index, profile->reversed, profile->heuristic);
+
+		char applied[64] = "";
+		size_t applied_size = sizeof(applied);
+		if (reshade::get_config_value(nullptr, "DEPTH", "ProfileApplied", applied, &applied_size) && std::strcmp(applied, signature) == 0)
+			return;
+
+		reshade::set_config_value(nullptr, "DEPTH", "DepthCopyBeforeClears", profile->copy_before_clears);
+		reshade::set_config_value(nullptr, "DEPTH", "DepthCopyAtClearIndex", profile->clear_index);
+		reshade::set_config_value(nullptr, "DEPTH", "FilterReversed", profile->reversed);
+		reshade::set_config_value(nullptr, "DEPTH", "DrawStatsHeuristic", profile->heuristic);
+		reshade::set_config_value(nullptr, "DEPTH", "ProfileApplied", static_cast<const char *>(signature));
+		reshade::log::message(reshade::log::level::info, "Generic Depth Ex: applied game profile.");
+		return;
+	}
+}
+
+static void on_init_device(device *device)
+{''',
+    ),
+    # 28. apply the profile before reading the config
+    (
+        '\treshade::get_config_value(nullptr, "DEPTH", "DisableINTZ", s_disable_intz);\n',
+        '\tapply_game_profile();\n\n\treshade::get_config_value(nullptr, "DEPTH", "DisableINTZ", s_disable_intz);\n',
+    ),
 ]
 
 
@@ -149,13 +310,14 @@ def main():
     # so patterns below always match no matter how git checked the file out.
     with open(args.src, "r", encoding="utf-8", newline=None) as f:
         content = f.read()
+    table = profile_table()
     for i, (old, new) in enumerate(REPLACEMENTS):
         if old not in content:
             print(f"FAIL: pattern {i} not found in {args.src} (upstream drifted?)")
             return 1
         if content.count(old) != 1:
             print(f"WARN: pattern {i} found {content.count(old)}x, replacing all")
-        content = content.replace(old, new)
+        content = content.replace(old, new.replace("@GAME_PROFILES@", table))
     # Always write LF for a deterministic output on every platform.
     with open(args.dst, "w", encoding="utf-8", newline="\n") as f:
         f.write(content)
