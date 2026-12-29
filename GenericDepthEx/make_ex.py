@@ -6,9 +6,10 @@ Usage (CI):
     --src reshade-main/examples/09-depth/generic_depth_addon.cpp \
     --dst GenericDepthEx/generic_depth_ex.cpp
 
-Also applies: depth buffer switch debounce (SwitchDelayFrames, default 30) and
-per-game auto profiles (see GAME_PROFILES below). Periodic auto refresh is off
-by default.
+Also applies: depth buffer switch debounce (SwitchDelayFrames, default 30),
+automatic RESHADE_DEPTH_INPUT_IS_REVERSED preprocessor toggle (AutoSetReversed,
+default true), and per-game auto profiles (see GAME_PROFILES below).
+Periodic auto refresh is off by default.
 
 Applies: lowest_vertices/lowest_drawcalls heuristics, empty-stats guard,
 inverted copy logic, FilterReversed config + UI, custom resolution RANGE filter
@@ -36,7 +37,6 @@ import sys
 #                          3 = меньше вершин, 4 = меньше draw calls
 # ---------------------------------------------------------------------------
 GAME_PROFILES = [
-    ("TheForest.exe", 1, 0, 1, 1),  # DX11; если запускаете в DX9, FilterReversed = 0
     ("left4dead.exe", 1, 0, 0, 1),
     ("left4dead2.exe", 1, 0, 0, 1),
 ]
@@ -66,7 +66,7 @@ REPLACEMENTS = [
     # 2. s_reversed_filtering global
     (
         "static unsigned int s_custom_resolution_filtering[2] = {};\n",
-        "static unsigned int s_custom_resolution_filtering[2] = {};\n// Filter by reversed depth buffer detection (0 = any, 1 = prefer reversed, 2 = exclude reversed)\nstatic unsigned int s_reversed_filtering = 0;\n",
+        "static unsigned int s_custom_resolution_filtering[2] = {};\n// Filter by reversed depth buffer detection (0 = any, 1 = prefer reversed, 2 = exclude reversed)\nstatic unsigned int s_reversed_filtering = 0;\n// Automatically set RESHADE_DEPTH_INPUT_IS_REVERSED based on detected depth buffer\nstatic bool s_auto_set_reversed = true;\n",
     ),
     # 3a. operator> empty guard (unique context with function head)
     (
@@ -88,10 +88,10 @@ REPLACEMENTS = [
         'reshade::get_config_value(nullptr, "DEPTH", "DrawStatsHeuristic", reinterpret_cast<unsigned int &>(s_draw_stats_heuristic));\n',
         'reshade::get_config_value(nullptr, "DEPTH", "DrawStatsHeuristic", reinterpret_cast<unsigned int &>(s_draw_stats_heuristic));\n\tif (s_draw_stats_heuristic > draw_stats_heuristic::lowest_drawcalls)\n\t\ts_draw_stats_heuristic = draw_stats_heuristic::prefer_vertices;\n',
     ),
-    # 5b. FilterReversed config load
+    # 5b. FilterReversed + AutoSetReversed config load
     (
         'reshade::get_config_value(nullptr, "DEPTH", "FilterFormat", s_format_filtering);\n',
-        'reshade::get_config_value(nullptr, "DEPTH", "FilterFormat", s_format_filtering);\n\treshade::get_config_value(nullptr, "DEPTH", "FilterReversed", s_reversed_filtering);\n',
+        'reshade::get_config_value(nullptr, "DEPTH", "FilterFormat", s_format_filtering);\n\treshade::get_config_value(nullptr, "DEPTH", "FilterReversed", s_reversed_filtering);\n\treshade::get_config_value(nullptr, "DEPTH", "AutoSetReversed", s_auto_set_reversed);\n',
     ),
     # 6. reversed filter in selection loop (full aspect_ratio check context)
     (
@@ -103,10 +103,10 @@ REPLACEMENTS = [
         '\t\t"Default",\n\t\t"Higher vertices",\n\t\t"Higher draw calls"\n\t};',
         '\t\t"Default",\n\t\t"Higher vertices",\n\t\t"Higher draw calls",\n\t\t"Lowest vertices",\n\t\t"Lowest draw calls"\n\t};',
     ),
-    # 8. reversed combo UI (full FilterFormat combo block)
+    # 8. reversed combo UI + AutoSetReversed checkbox (full FilterFormat combo block)
     (
         '\tif (ImGui::Combo("Filter by depth buffer format", reinterpret_cast<int *>(&s_format_filtering), depth_format_items, static_cast<int>(std::size(depth_format_items))))\n\t{\n\t\treshade::set_config_value(nullptr, "DEPTH", "FilterFormat", s_format_filtering);\n\t\tforce_reset = true;\n\t}\n',
-        '\tif (ImGui::Combo("Filter by depth buffer format", reinterpret_cast<int *>(&s_format_filtering), depth_format_items, static_cast<int>(std::size(depth_format_items))))\n\t{\n\t\treshade::set_config_value(nullptr, "DEPTH", "FilterFormat", s_format_filtering);\n\t\tforce_reset = true;\n\t}\n\n\tconst char *const reversed_items[] = {\n\t\t"Any",\n\t\t"Prefer reversed",\n\t\t"Exclude reversed"\n\t};\n\tif (ImGui::Combo("Filter by reversed depth", reinterpret_cast<int *>(&s_reversed_filtering), reversed_items, static_cast<int>(std::size(reversed_items))))\n\t{\n\t\treshade::set_config_value(nullptr, "DEPTH", "FilterReversed", s_reversed_filtering);\n\t\tforce_reset = true;\n\t}\n',
+        '\tif (ImGui::Combo("Filter by depth buffer format", reinterpret_cast<int *>(&s_format_filtering), depth_format_items, static_cast<int>(std::size(depth_format_items))))\n\t{\n\t\treshade::set_config_value(nullptr, "DEPTH", "FilterFormat", s_format_filtering);\n\t\tforce_reset = true;\n\t}\n\n\tconst char *const reversed_items[] = {\n\t\t"Any",\n\t\t"Prefer reversed",\n\t\t"Exclude reversed"\n\t};\n\tif (ImGui::Combo("Filter by reversed depth", reinterpret_cast<int *>(&s_reversed_filtering), reversed_items, static_cast<int>(std::size(reversed_items))))\n\t{\n\t\treshade::set_config_value(nullptr, "DEPTH", "FilterReversed", s_reversed_filtering);\n\t\tforce_reset = true;\n\t}\n\tif (ImGui::Checkbox("Auto-set RESHADE_DEPTH_INPUT_IS_REVERSED", &s_auto_set_reversed))\n\t{\n\t\treshade::set_config_value(nullptr, "DEPTH", "AutoSetReversed", s_auto_set_reversed);\n\t\tforce_reset = true;\n\t}\n',
     ),
     # 9a. NAME rename
     (
@@ -116,7 +116,7 @@ REPLACEMENTS = [
     # 9b. DESCRIPTION rename
     (
         'extern "C" __declspec(dllexport) const char *DESCRIPTION = "Automatic depth buffer detection that works in the majority of games.";',
-        'extern "C" __declspec(dllexport) const char *DESCRIPTION = "Extended depth buffer detection (lowest heuristics + reversed filter). Disable built-in \'Generic Depth\' when using this.";',
+        'extern "C" __declspec(dllexport) const char *DESCRIPTION = "Extended depth buffer detection (lowest heuristics + reversed filter + auto reversed toggle). Disable built-in \'Generic Depth\' when using this.";',
     ),
     # 10. aspect enum: custom resolution RANGE mode (appended last, value 5)
     (
@@ -143,10 +143,10 @@ REPLACEMENTS = [
         '\t\t"Match resolution exactly",\n\t\t"Match custom width and height exactly"\n\t};',
         '\t\t"Match resolution exactly",\n\t\t"Match custom width and height exactly",\n\t\t"Match custom width and height range"\n\t};',
     ),
-    # 16. per-runtime last auto-refresh stamp
+    # 16. per-runtime last auto-refresh stamp + last_auto_reversed
     (
         "\t// The current depth shader resource view bound to shaders\n\t// This can be created from either the selected depth-stencil resource (if it supports shader access) or from a backup resource\n\tresource_view selected_shader_resource = { 0 };\n",
-        "\t// The current depth shader resource view bound to shaders\n\t// This can be created from either the selected depth-stencil resource (if it supports shader access) or from a backup resource\n\tresource_view selected_shader_resource = { 0 };\n\n\t// Frame index of the last automatic selection refresh\n\tuint64_t last_auto_refresh_frame = 0;\n",
+        "\t// The current depth shader resource view bound to shaders\n\t// This can be created from either the selected depth-stencil resource (if it supports shader access) or from a backup resource\n\tresource_view selected_shader_resource = { 0 };\n\n\t// Frame index of the last automatic selection refresh\n\tuint64_t last_auto_refresh_frame = 0;\n\t// Last auto-applied RESHADE_DEPTH_INPUT_IS_REVERSED value (-1 = not set yet)\n\tint last_auto_reversed = -1;\n",
     ),
     # 17. auto-refresh interval (frames, 0 = off)
     (
@@ -155,19 +155,18 @@ REPLACEMENTS = [
     ),
     # 18. auto-refresh config load
     (
-        'reshade::get_config_value(nullptr, "DEPTH", "FilterFormat", s_format_filtering);\n\treshade::get_config_value(nullptr, "DEPTH", "FilterReversed", s_reversed_filtering);\n',
-        'reshade::get_config_value(nullptr, "DEPTH", "FilterFormat", s_format_filtering);\n\treshade::get_config_value(nullptr, "DEPTH", "FilterReversed", s_reversed_filtering);\n\treshade::get_config_value(nullptr, "DEPTH", "AutoRefreshFrames", s_auto_refresh_frames);\n',
+        'reshade::get_config_value(nullptr, "DEPTH", "FilterFormat", s_format_filtering);\n\treshade::get_config_value(nullptr, "DEPTH", "FilterReversed", s_reversed_filtering);\n\treshade::get_config_value(nullptr, "DEPTH", "AutoSetReversed", s_auto_set_reversed);\n',
+        'reshade::get_config_value(nullptr, "DEPTH", "FilterFormat", s_format_filtering);\n\treshade::get_config_value(nullptr, "DEPTH", "FilterReversed", s_reversed_filtering);\n\treshade::get_config_value(nullptr, "DEPTH", "AutoSetReversed", s_auto_set_reversed);\n\treshade::get_config_value(nullptr, "DEPTH", "AutoRefreshFrames", s_auto_refresh_frames);\n',
     ),
     # 19. auto-refresh: tear down selection so the normal flow re-picks + rebuilds
-    # (the existing destroy at the end of on_begin_render_effects frees the old view exactly once)
     (
         "\tconst resource_view prev_shader_resource = data.selected_shader_resource;\n",
         "\tconst resource_view prev_shader_resource = data.selected_shader_resource;\n\n\t// Periodic auto-refresh (skipped while a manual override is active)\n\tif (s_auto_refresh_frames != 0 && data.override_depth_stencil == 0 && data.selected_depth_stencil != 0 &&\n\t\tdevice_data->frame_index - data.last_auto_refresh_frame >= s_auto_refresh_frames)\n\t{\n\t\tdata.last_auto_refresh_frame = device_data->frame_index;\n\t\tdevice_data->untrack_depth_stencil(device, data.selected_depth_stencil);\n\t\tdata.using_backup_texture = false;\n\t\tdata.selected_depth_stencil = { 0 };\n\t\tdata.selected_shader_resource = { 0 };\n\t}\n",
     ),
     # 20. auto-refresh UI
     (
-        '\t\treshade::set_config_value(nullptr, "DEPTH", "FilterReversed", s_reversed_filtering);\n\t\tforce_reset = true;\n\t}\n',
-        '\t\treshade::set_config_value(nullptr, "DEPTH", "FilterReversed", s_reversed_filtering);\n\t\tforce_reset = true;\n\t}\n\tif (ImGui::InputInt("Auto refresh every N frames (0 = off)", reinterpret_cast<int *>(&s_auto_refresh_frames)))\n\t{\n\t\treshade::set_config_value(nullptr, "DEPTH", "AutoRefreshFrames", s_auto_refresh_frames);\n\t\tforce_reset = true;\n\t}\n',
+        '\t\treshade::set_config_value(nullptr, "DEPTH", "AutoSetReversed", s_auto_set_reversed);\n\t\tforce_reset = true;\n\t}\n',
+        '\t\treshade::set_config_value(nullptr, "DEPTH", "AutoSetReversed", s_auto_set_reversed);\n\t\tforce_reset = true;\n\t}\n\tif (ImGui::InputInt("Auto refresh every N frames (0 = off)", reinterpret_cast<int *>(&s_auto_refresh_frames)))\n\t{\n\t\treshade::set_config_value(nullptr, "DEPTH", "AutoRefreshFrames", s_auto_refresh_frames);\n\t\tforce_reset = true;\n\t}\n',
     ),
     # 15. range UI (min/max pairs, 0 = no limit)
     (
@@ -218,6 +217,17 @@ REPLACEMENTS = [
 				selected_depth_stencil_info = &current->second;
 				holding_unused = !usable;
 			}
+		}
+	}
+
+	// Auto-apply RESHADE_DEPTH_INPUT_IS_REVERSED only when the detected value changes (set_preprocessor_definition recompiles effects)
+	if (s_auto_set_reversed && selected_depth_stencil_info != nullptr)
+	{
+		const int is_reversed = selected_depth_stencil_info->last_frame_stats.reversed_clear_value ? 1 : 0;
+		if (data.last_auto_reversed != is_reversed)
+		{
+			data.last_auto_reversed = is_reversed;
+			runtime->set_preprocessor_definition("RESHADE_DEPTH_INPUT_IS_REVERSED", is_reversed ? "1" : "0");
 		}
 	}
 
