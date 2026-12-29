@@ -44,7 +44,7 @@ jobs:
         shell: cmd
         run: |
           mkdir build\x64
-          cl /nologo /LD /O2 /MT /std:c++17 /EHsc /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN ^
+          cl /nologo /LD /O2 /MT /std:c++17 /EHsc /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
             /I"reshade-main\include" ^
             /I"reshade-main\deps\imgui" ^
             GenericDepthEx\generic_depth_ex.cpp ^
@@ -61,7 +61,7 @@ jobs:
         shell: cmd
         run: |
           mkdir build\x86
-          cl /nologo /LD /O2 /MT /std:c++17 /EHsc /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN ^
+          cl /nologo /LD /O2 /MT /std:c++17 /EHsc /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
             /I"reshade-main\include" ^
             /I"reshade-main\deps\imgui" ^
             GenericDepthEx\generic_depth_ex.cpp ^
